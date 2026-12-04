@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">SnapComplete Bubble</string>
+    <string name="tile_label">SnapComplete</string>
+    <string name="default_overlay_url">https://snapcomplete.com</string>
+    <string name="notif_channel_name">SnapComplete Overlay</string>
+    <string name="notif_channel_desc">Keeps the SnapComplete floating bubble active over games</string>
+</resources>
