@@ -68,7 +68,7 @@ object WebViewConfigurator {
      * 1. `HTMLCanvasElement.prototype.captureStream` records the live overlay canvas.
      * 2. `navigator.mediaSession.setActionHandler` captures `previoustrack` / `nexttrack`.
      * 3. `video.requestPictureInPicture()` reveals the live `<canvas>` directly inside
-     *    the bubble WebView alongside `⏮ Deck`, `⏭ Deck`, and `✕ Close` controls.
+     *    the bubble WebView alongside `⏮ Deck` and `⏭ Deck` controls.
      */
     fun installPipOverlayShim(webView: WebView) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
@@ -376,17 +376,8 @@ object WebViewConfigurator {
                                 console.log('[SC-BUBBLE] no next handler; keys=' + Object.keys(handlers).join(','));
                             };
 
-                            var btnClose = document.createElement('button');
-                            btnClose.type = 'button';
-                            btnClose.textContent = '\u2715 Close';
-                            btnClose.style.cssText = 'height:28px;border:1px solid #30363d;border-radius:6px;background:#261a1d;color:#fca5a5;font-size:12px;font-weight:600;cursor:pointer;padding:0 12px;';
-                            btnClose.onclick = function() {
-                                document.exitPictureInPicture();
-                            };
-
                             controls.appendChild(btnPrev);
                             controls.appendChild(btnNext);
-                            controls.appendChild(btnClose);
                             root.appendChild(controls);
                         }
 

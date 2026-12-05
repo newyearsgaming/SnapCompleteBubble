@@ -14,6 +14,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.slider.Slider
 import com.google.android.material.textfield.TextInputEditText
 
 /**
@@ -29,6 +30,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var editOverlayUrl: TextInputEditText
     private lateinit var switchCompactCss: MaterialSwitch
     private lateinit var switchDesktopUa: MaterialSwitch
+    private lateinit var txtBubbleSizeValue: TextView
+    private lateinit var sliderBubbleSize: Slider
     private lateinit var btnToggleBubble: MaterialButton
 
     private val notifPermissionLauncher = registerForActivityResult(
@@ -48,6 +51,8 @@ class MainActivity : AppCompatActivity() {
         editOverlayUrl = findViewById(R.id.editOverlayUrl)
         switchCompactCss = findViewById(R.id.switchCompactCss)
         switchDesktopUa = findViewById(R.id.switchDesktopUa)
+        txtBubbleSizeValue = findViewById(R.id.txtBubbleSizeValue)
+        sliderBubbleSize = findViewById(R.id.sliderBubbleSize)
         btnToggleBubble = findViewById(R.id.btnToggleBubble)
         val btnSignIn = findViewById<MaterialButton>(R.id.btnSignIn)
 
@@ -94,6 +99,21 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        syncBubbleSizeUi()
+        sliderBubbleSize.addOnChangeListener { _, value, fromUser ->
+            if (!fromUser) return@addOnChangeListener
+            val sizeDp = value.toInt()
+            Prefs.setBubbleSizeDp(this, sizeDp)
+            txtBubbleSizeValue.text = "$sizeDp dp"
+            if (OverlayBubbleService.isRunning) {
+                startService(
+                    Intent(this, OverlayBubbleService::class.java).apply {
+                        action = OverlayBubbleService.ACTION_UPDATE_BUBBLE_SIZE
+                    }
+                )
+            }
+        }
+
         btnToggleBubble.setOnClickListener {
             saveUrlFromInput()
             if (!Settings.canDrawOverlays(this)) {
@@ -122,6 +142,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         editOverlayUrl.setText(Prefs.getOverlayUrl(this))
+        syncBubbleSizeUi()
         refreshPermissionUi()
         refreshServiceButton()
     }
@@ -172,6 +193,14 @@ class MainActivity : AppCompatActivity() {
         )
         btnGrantNotif.isEnabled = !notifGranted
         btnGrantNotif.text = if (notifGranted) "Allowed" else "Allow"
+    }
+
+    private fun syncBubbleSizeUi() {
+        val raw = Prefs.getBubbleSizeDp(this)
+        val snapped = (((raw - Prefs.MIN_BUBBLE_SIZE_DP + 2) / 4) * 4 + Prefs.MIN_BUBBLE_SIZE_DP)
+            .coerceIn(Prefs.MIN_BUBBLE_SIZE_DP, Prefs.MAX_BUBBLE_SIZE_DP)
+        sliderBubbleSize.value = snapped.toFloat()
+        txtBubbleSizeValue.text = "$snapped dp"
     }
 
     private fun refreshServiceButton() {

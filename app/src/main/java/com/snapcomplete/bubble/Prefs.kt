@@ -20,8 +20,12 @@ object Prefs {
     private const val KEY_TEXT_ZOOM = "text_zoom"
     private const val KEY_COMPACT_CSS = "compact_css"
     private const val KEY_DESKTOP_UA = "desktop_ua_overlay"
+    private const val KEY_BUBBLE_SIZE_DP = "bubble_size_dp"
 
     const val DEFAULT_URL = "https://snapcomplete.com/play/matches/overlay"
+    const val MIN_BUBBLE_SIZE_DP = 28
+    const val MAX_BUBBLE_SIZE_DP = 56
+    const val DEFAULT_BUBBLE_SIZE_DP = 44
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -96,5 +100,15 @@ object Prefs {
 
     fun setDesktopUaForOverlay(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_DESKTOP_UA, enabled).apply()
+    }
+
+    fun getBubbleSizeDp(context: Context): Int =
+        prefs(context).getInt(KEY_BUBBLE_SIZE_DP, DEFAULT_BUBBLE_SIZE_DP)
+            .coerceIn(MIN_BUBBLE_SIZE_DP, MAX_BUBBLE_SIZE_DP)
+
+    fun setBubbleSizeDp(context: Context, sizeDp: Int) {
+        prefs(context).edit()
+            .putInt(KEY_BUBBLE_SIZE_DP, sizeDp.coerceIn(MIN_BUBBLE_SIZE_DP, MAX_BUBBLE_SIZE_DP))
+            .apply()
     }
 }

@@ -16,6 +16,7 @@ import android.os.IBinder
 import android.os.Message
 import android.util.Log
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -33,6 +34,7 @@ import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
@@ -49,6 +51,7 @@ class OverlayBubbleService : Service() {
         const val ACTION_STOP = "com.snapcomplete.bubble.ACTION_STOP"
         const val ACTION_TOGGLE_PANEL = "com.snapcomplete.bubble.ACTION_TOGGLE_PANEL"
         const val ACTION_RELOAD_SETTINGS = "com.snapcomplete.bubble.ACTION_RELOAD_SETTINGS"
+        const val ACTION_UPDATE_BUBBLE_SIZE = "com.snapcomplete.bubble.ACTION_UPDATE_BUBBLE_SIZE"
 
         @Volatile
         var isRunning: Boolean = false
@@ -85,17 +88,19 @@ class OverlayBubbleService : Service() {
 
     private lateinit var windowManager: WindowManager
     private lateinit var bubbleView: View
+    private lateinit var imgBubbleIcon: ImageView
     private lateinit var bubbleParams: WindowManager.LayoutParams
+    private var bubbleSizePx: Int = 0
+    private var dismissTargetView: View? = null
+    private var isOverDismissTarget: Boolean = false
 
     private lateinit var panelView: View
     private lateinit var panelParams: WindowManager.LayoutParams
     private lateinit var overlayWebView: WebView
 
     private lateinit var btnOpacity: TextView
-    private lateinit var btnKeyboard: TextView
 
     private var isExpanded = false
-    private var isKeyboardFocusable = false
     private var savedPanelWidth = 0
     private var savedPanelHeight = 0
     private var savedPanelX = 0
@@ -134,6 +139,7 @@ class OverlayBubbleService : Service() {
             }
             ACTION_TOGGLE_PANEL -> togglePanel()
             ACTION_RELOAD_SETTINGS -> reloadFromPrefs()
+            ACTION_UPDATE_BUBBLE_SIZE -> applyBubbleSize()
         }
         return START_STICKY
     }
@@ -144,6 +150,7 @@ class OverlayBubbleService : Service() {
         isRunning = false
         stateListener?.invoke(false)
 
+        hideDismissTarget()
         if (::bubbleView.isInitialized && bubbleView.isAttachedToWindow) {
             windowManager.removeView(bubbleView)
         }
@@ -160,24 +167,29 @@ class OverlayBubbleService : Service() {
     @SuppressLint("InflateParams", "ClickableViewAccessibility")
     private fun initBubbleWindow() {
         bubbleView = LayoutInflater.from(this).inflate(R.layout.overlay_bubble, null)
+        imgBubbleIcon = bubbleView.findViewById(R.id.imgBubbleIcon)
 
-        val sizePx = dp(56)
+        bubbleSizePx = dp(Prefs.getBubbleSizeDp(this))
+        updateBubbleIconSize()
+
         val screenW = screenWidth()
         val screenH = screenHeight()
-        val defaultX = screenW - sizePx - dp(12)
+        val defaultX = (screenW - bubbleSizePx).coerceAtLeast(0)
         val defaultY = (screenH * 0.35f).roundToInt()
 
         bubbleParams = WindowManager.LayoutParams(
-            sizePx,
-            sizePx,
+            bubbleSizePx,
+            bubbleSizePx,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = Prefs.getBubbleX(this@OverlayBubbleService, defaultX).coerceIn(0, screenW - sizePx)
-            y = Prefs.getBubbleY(this@OverlayBubbleService, defaultY).coerceIn(dp(24), screenH - sizePx - dp(24))
+            x = Prefs.getBubbleX(this@OverlayBubbleService, defaultX)
+                .coerceIn(0, (screenW - bubbleSizePx).coerceAtLeast(0))
+            y = Prefs.getBubbleY(this@OverlayBubbleService, defaultY)
+                .coerceIn(dp(16), (screenH - bubbleSizePx - dp(16)).coerceAtLeast(dp(16)))
         }
 
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
@@ -202,27 +214,37 @@ class OverlayBubbleService : Service() {
                     val dy = (event.rawY - initialTouchY).roundToInt()
                     if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         isDragging = true
+                        showDismissTarget()
                     }
                     if (isDragging) {
-                        val maxW = screenWidth() - sizePx
-                        val maxH = screenHeight() - sizePx - dp(16)
+                        val maxW = (screenWidth() - bubbleSizePx).coerceAtLeast(0)
+                        val maxH = (screenHeight() - bubbleSizePx - dp(16)).coerceAtLeast(dp(16))
                         bubbleParams.x = (initialX + dx).coerceIn(0, maxW)
                         bubbleParams.y = (initialY + dy).coerceIn(dp(16), maxH)
                         windowManager.updateViewLayout(bubbleView, bubbleParams)
+                        updateDismissTargetHitState(event.rawX, event.rawY)
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!isDragging) {
                         togglePanel()
+                    } else if (isOverDismissTarget) {
+                        hideDismissTarget()
+                        stopSelf()
                     } else {
-                        // Snap horizontally to nearest screen edge
-                        val maxW = screenWidth() - sizePx
-                        val center = bubbleParams.x + sizePx / 2
-                        bubbleParams.x = if (center < screenWidth() / 2) dp(8) else maxW - dp(8)
+                        hideDismissTarget()
+                        // Snap horizontally flush to nearest screen edge
+                        val maxW = (screenWidth() - bubbleSizePx).coerceAtLeast(0)
+                        val center = bubbleParams.x + bubbleSizePx / 2
+                        bubbleParams.x = if (center < screenWidth() / 2) 0 else maxW
                         windowManager.updateViewLayout(bubbleView, bubbleParams)
                         Prefs.setBubblePos(this, bubbleParams.x, bubbleParams.y)
                     }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    hideDismissTarget()
                     true
                 }
                 else -> false
@@ -230,6 +252,92 @@ class OverlayBubbleService : Service() {
         }
 
         windowManager.addView(bubbleView, bubbleParams)
+    }
+
+    private fun updateBubbleIconSize() {
+        val iconPx = (bubbleSizePx * 0.70f).roundToInt()
+        val lp = imgBubbleIcon.layoutParams
+        lp.width = iconPx
+        lp.height = iconPx
+        imgBubbleIcon.layoutParams = lp
+    }
+
+    private fun applyBubbleSize() {
+        if (!::bubbleView.isInitialized || !::bubbleParams.isInitialized) return
+        val wasLeft = bubbleParams.x + bubbleSizePx / 2 < screenWidth() / 2
+        bubbleSizePx = dp(Prefs.getBubbleSizeDp(this))
+        updateBubbleIconSize()
+
+        val maxW = (screenWidth() - bubbleSizePx).coerceAtLeast(0)
+        val maxH = (screenHeight() - bubbleSizePx - dp(16)).coerceAtLeast(dp(16))
+        bubbleParams.width = bubbleSizePx
+        bubbleParams.height = bubbleSizePx
+        bubbleParams.x = if (wasLeft) 0 else maxW
+        bubbleParams.y = bubbleParams.y.coerceIn(dp(16), maxH)
+
+        if (bubbleView.isAttachedToWindow) {
+            windowManager.updateViewLayout(bubbleView, bubbleParams)
+            Prefs.setBubblePos(this, bubbleParams.x, bubbleParams.y)
+        }
+    }
+
+    @SuppressLint("InflateParams")
+    private fun showDismissTarget() {
+        if (dismissTargetView != null) return
+        val target = LayoutInflater.from(this).inflate(R.layout.overlay_dismiss_target, null)
+        val sizePx = dp(56)
+        val params = WindowManager.LayoutParams(
+            sizePx,
+            sizePx,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(36)
+        }
+        dismissTargetView = target
+        isOverDismissTarget = false
+        windowManager.addView(target, params)
+    }
+
+    private fun updateDismissTargetHitState(rawX: Float, rawY: Float) {
+        val target = dismissTargetView ?: return
+        val loc = IntArray(2)
+        target.getLocationOnScreen(loc)
+        val centerX: Float
+        val centerY: Float
+        if (target.width > 0 && target.height > 0) {
+            centerX = loc[0] + target.width / 2f
+            centerY = loc[1] + target.height / 2f
+        } else {
+            centerX = screenWidth() / 2f
+            centerY = screenHeight() - dp(36) - dp(28).toFloat()
+        }
+        val dist = hypot((rawX - centerX).toDouble(), (rawY - centerY).toDouble())
+        val hit = dist <= dp(72)
+        if (hit != isOverDismissTarget) {
+            isOverDismissTarget = hit
+            target.setBackgroundResource(
+                if (hit) R.drawable.bg_dismiss_target_active else R.drawable.bg_dismiss_target
+            )
+            val scale = if (hit) 1.18f else 1.0f
+            target.scaleX = scale
+            target.scaleY = scale
+            if (hit) {
+                bubbleView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            }
+        }
+    }
+
+    private fun hideDismissTarget() {
+        val target = dismissTargetView ?: return
+        if (target.isAttachedToWindow) {
+            windowManager.removeView(target)
+        }
+        dismissTargetView = null
+        isOverDismissTarget = false
     }
 
     @SuppressLint("InflateParams", "ClickableViewAccessibility")
@@ -242,9 +350,9 @@ class OverlayBubbleService : Service() {
         btnOpacity = panelView.findViewById(R.id.btnOpacity)
         val btnZoomOut = panelView.findViewById<TextView>(R.id.btnZoomOut)
         val btnZoomIn = panelView.findViewById<TextView>(R.id.btnZoomIn)
-        btnKeyboard = panelView.findViewById(R.id.btnKeyboard)
         val btnReload = panelView.findViewById<ImageButton>(R.id.btnReload)
         val btnCollapse = panelView.findViewById<ImageButton>(R.id.btnCollapse)
+        val btnClose = panelView.findViewById<ImageButton>(R.id.btnClose)
 
         val screenW = screenWidth()
         val screenH = screenHeight()
@@ -340,7 +448,6 @@ class OverlayBubbleService : Service() {
         overlayWebView.loadUrl(loadedUrl)
 
         updateAlphaUi(Prefs.getPanelAlpha(this))
-        updateKeyboardUi()
 
         // Drag top bar to move panel
         var dragStartX = 0
@@ -433,14 +540,6 @@ class OverlayBubbleService : Service() {
             overlayWebView.settings.textZoom = next
         }
 
-        btnKeyboard.setOnClickListener {
-            isKeyboardFocusable = !isKeyboardFocusable
-            updateKeyboardUi()
-            if (isExpanded) {
-                applyExpandedState()
-            }
-        }
-
         btnReload.setOnClickListener {
             overlayWebView.reload()
         }
@@ -449,6 +548,10 @@ class OverlayBubbleService : Service() {
             if (isExpanded) {
                 togglePanel()
             }
+        }
+
+        btnClose.setOnClickListener {
+            stopSelf()
         }
 
         windowManager.addView(panelView, panelParams)
@@ -469,12 +572,8 @@ class OverlayBubbleService : Service() {
         panelParams.height = savedPanelHeight
         panelParams.x = savedPanelX
         panelParams.y = savedPanelY
-        panelParams.flags = if (isKeyboardFocusable) {
+        panelParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-        } else {
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-        }
         windowManager.updateViewLayout(panelView, panelParams)
     }
 
@@ -507,15 +606,6 @@ class OverlayBubbleService : Service() {
     private fun updateAlphaUi(alpha: Float) {
         panelView.alpha = alpha
         btnOpacity.text = "${(alpha * 100).roundToInt()}%"
-    }
-
-    private fun updateKeyboardUi() {
-        btnKeyboard.setTextColor(
-            ContextCompat.getColor(
-                this,
-                if (isKeyboardFocusable) R.color.accent_cyan else R.color.text_secondary
-            )
-        )
     }
 
     private fun createNotificationChannel() {
