@@ -91,7 +91,7 @@ class OverlayBubbleService : Service() {
     private lateinit var imgBubbleIcon: ImageView
     private lateinit var bubbleParams: WindowManager.LayoutParams
     private var bubbleSizePx: Int = 0
-    private var dismissTargetView: View? = null
+    private lateinit var dismissTargetView: View
     private var isOverDismissTarget: Boolean = false
 
     private lateinit var panelView: View
@@ -127,6 +127,7 @@ class OverlayBubbleService : Service() {
         }
 
         initPanelWindow()
+        initDismissTargetWindow()
         initBubbleWindow()
         applyCollapsedState()
     }
@@ -150,7 +151,9 @@ class OverlayBubbleService : Service() {
         isRunning = false
         stateListener?.invoke(false)
 
-        hideDismissTarget()
+        if (::dismissTargetView.isInitialized) {
+            runCatching { windowManager.removeViewImmediate(dismissTargetView) }
+        }
         if (::bubbleView.isInitialized && bubbleView.isAttachedToWindow) {
             windowManager.removeView(bubbleView)
         }
@@ -200,13 +203,14 @@ class OverlayBubbleService : Service() {
         var isDragging = false
 
         bubbleView.setOnTouchListener { _, event ->
-            when (event.action) {
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = bubbleParams.x
                     initialY = bubbleParams.y
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     isDragging = false
+                    hideDismissTarget()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -227,24 +231,26 @@ class OverlayBubbleService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!isDragging) {
+                    val wasDragging = isDragging
+                    val shouldDismiss = isOverDismissTarget
+                    isDragging = false
+                    hideDismissTarget()
+                    if (!wasDragging) {
                         togglePanel()
-                    } else if (isOverDismissTarget) {
-                        hideDismissTarget()
+                    } else if (shouldDismiss) {
                         stopSelf()
                     } else {
-                        hideDismissTarget()
-                        // Snap horizontally flush to nearest screen edge
-                        val maxW = (screenWidth() - bubbleSizePx).coerceAtLeast(0)
-                        val center = bubbleParams.x + bubbleSizePx / 2
-                        bubbleParams.x = if (center < screenWidth() / 2) 0 else maxW
-                        windowManager.updateViewLayout(bubbleView, bubbleParams)
-                        Prefs.setBubblePos(this, bubbleParams.x, bubbleParams.y)
+                        snapBubbleToNearestEdge()
                     }
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    val wasDragging = isDragging
+                    isDragging = false
                     hideDismissTarget()
+                    if (wasDragging) {
+                        snapBubbleToNearestEdge()
+                    }
                     true
                 }
                 else -> false
@@ -281,10 +287,21 @@ class OverlayBubbleService : Service() {
         }
     }
 
+    private fun snapBubbleToNearestEdge() {
+        val maxW = (screenWidth() - bubbleSizePx).coerceAtLeast(0)
+        val center = bubbleParams.x + bubbleSizePx / 2
+        bubbleParams.x = if (center < screenWidth() / 2) 0 else maxW
+        if (bubbleView.isAttachedToWindow) {
+            windowManager.updateViewLayout(bubbleView, bubbleParams)
+        }
+        Prefs.setBubblePos(this, bubbleParams.x, bubbleParams.y)
+    }
+
     @SuppressLint("InflateParams")
-    private fun showDismissTarget() {
-        if (dismissTargetView != null) return
-        val target = LayoutInflater.from(this).inflate(R.layout.overlay_dismiss_target, null)
+    private fun initDismissTargetWindow() {
+        dismissTargetView = LayoutInflater.from(this).inflate(R.layout.overlay_dismiss_target, null).apply {
+            visibility = View.GONE
+        }
         val sizePx = dp(56)
         val params = WindowManager.LayoutParams(
             sizePx,
@@ -297,20 +314,27 @@ class OverlayBubbleService : Service() {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             y = dp(36)
         }
-        dismissTargetView = target
+        windowManager.addView(dismissTargetView, params)
+    }
+
+    private fun showDismissTarget() {
+        if (!::dismissTargetView.isInitialized) return
         isOverDismissTarget = false
-        windowManager.addView(target, params)
+        dismissTargetView.setBackgroundResource(R.drawable.bg_dismiss_target)
+        dismissTargetView.scaleX = 1.0f
+        dismissTargetView.scaleY = 1.0f
+        dismissTargetView.visibility = View.VISIBLE
     }
 
     private fun updateDismissTargetHitState(rawX: Float, rawY: Float) {
-        val target = dismissTargetView ?: return
+        if (!::dismissTargetView.isInitialized) return
         val loc = IntArray(2)
-        target.getLocationOnScreen(loc)
+        dismissTargetView.getLocationOnScreen(loc)
         val centerX: Float
         val centerY: Float
-        if (target.width > 0 && target.height > 0) {
-            centerX = loc[0] + target.width / 2f
-            centerY = loc[1] + target.height / 2f
+        if (dismissTargetView.width > 0 && dismissTargetView.height > 0) {
+            centerX = loc[0] + dismissTargetView.width / 2f
+            centerY = loc[1] + dismissTargetView.height / 2f
         } else {
             centerX = screenWidth() / 2f
             centerY = screenHeight() - dp(36) - dp(28).toFloat()
@@ -319,12 +343,12 @@ class OverlayBubbleService : Service() {
         val hit = dist <= dp(72)
         if (hit != isOverDismissTarget) {
             isOverDismissTarget = hit
-            target.setBackgroundResource(
+            dismissTargetView.setBackgroundResource(
                 if (hit) R.drawable.bg_dismiss_target_active else R.drawable.bg_dismiss_target
             )
             val scale = if (hit) 1.18f else 1.0f
-            target.scaleX = scale
-            target.scaleY = scale
+            dismissTargetView.scaleX = scale
+            dismissTargetView.scaleY = scale
             if (hit) {
                 bubbleView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             }
@@ -332,12 +356,12 @@ class OverlayBubbleService : Service() {
     }
 
     private fun hideDismissTarget() {
-        val target = dismissTargetView ?: return
-        if (target.isAttachedToWindow) {
-            windowManager.removeView(target)
-        }
-        dismissTargetView = null
         isOverDismissTarget = false
+        if (!::dismissTargetView.isInitialized) return
+        dismissTargetView.setBackgroundResource(R.drawable.bg_dismiss_target)
+        dismissTargetView.scaleX = 1.0f
+        dismissTargetView.scaleY = 1.0f
+        dismissTargetView.visibility = View.GONE
     }
 
     @SuppressLint("InflateParams", "ClickableViewAccessibility")
@@ -558,6 +582,7 @@ class OverlayBubbleService : Service() {
     }
 
     private fun togglePanel() {
+        hideDismissTarget()
         isExpanded = !isExpanded
         if (isExpanded) {
             applyExpandedState()
